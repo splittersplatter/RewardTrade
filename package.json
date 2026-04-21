@@ -1,20 +1,16 @@
 {
-  "name": "rewardtrade",
-  "version": "1.0.0",
-  "description": "Loyalty point trading platform",
-  "homepage": "https://github.com/splittersplatter/RewardTrade#readme",
-  "bugs": {
-    "url": "https://github.com/splittersplatter/RewardTrade/issues"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/splittersplatter/RewardTrade.git"
-  },
-  "license": "ISC",
-  "author": "Dhruv",
-  "type": "commonjs",
-  "main": "index.js",
+  "name": "loyalty-platform",
+  "private": true,
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "concurrently \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
+    "dev:server": "npm run dev --prefix server",
+    "dev:client": "npm run dev --prefix client"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.0"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.2",
+    "prisma": "^6.12.0"
   }
 }
