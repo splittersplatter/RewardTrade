@@ -2,3 +2,9 @@ node_modules/
 dist/
 .env
 .env.local
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.mypy_cache/
+.ruff_cache/

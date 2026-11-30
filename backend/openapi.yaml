@@ -1,0 +1,257 @@
+openapi: 3.1.0
+info:
+  title: RewardTrade API
+  version: 0.8.0
+  description: |
+    Simulated points only; no external accounts or merchant settlement. Point amounts and
+    reference values are decimal strings with at most eight fractional digits and twenty
+    integer digits. Normalized flow and rates are exact numerator/denominator strings.
+    Authentication uses expiring bearer tokens. Account, order, ledger, and activity data
+    belong to the signed-in user; another user's private object is returned as 404.
+    Aggregate graph, batches, and cycle paths reveal no user identities. A cycle response
+    contains fills only for the caller. Demo endpoints return 404 when demo mode is disabled.
+
+    Lists of orders, ledger entries, and activity accept `limit` (1–100, default 100) and
+    `before` (exclusive positive ID). They return arrays in descending ID order and provide
+    `X-Next-Cursor` only when more results exist. Batches use the same parameters (default
+    20), with `next_cursor` in the response object. Demo benchmark runs use the same pagination (default 20). Other lists are not paginated.
+
+    Order state transitions: OPEN → PARTIALLY_FILLED or FILLED, and OPEN or
+    PARTIALLY_FILLED → CANCELED or EXPIRED. Partial fills leave the remainder reserved.
+    A cancel waits for a selected cycle lock and releases only the remaining reservation.
+    An order's estimate is not a rate lock; its batch snapshot determines its execution rate.
+    Instant exchange confirmations must include the quoted version; a stale quote gets 409.
+    Creation and exchange confirmation require an Idempotency-Key. The same user and key
+    with the same input returns the existing result with 200; a different input returns 409.
+    Matching source flow is not the same as cycle flow or edge-weighted resolved volume.
+servers:
+  - url: /api
+security:
+  - bearerAuth: []
+paths:
+  /openapi.yaml:
+    get:
+      security: []
+      summary: Download this OpenAPI specification
+      responses: {'200': {description: OpenAPI YAML}}
+  /health:
+    get:
+      security: []
+      summary: Liveness
+      responses: {'200': {description: Process is running}}
+  /ready:
+    get:
+      security: []
+      summary: Database readiness
+      responses: {'200': {description: Database reachable}, '503': {description: Database unavailable; body contains status}}
+  /config:
+    get:
+      security: []
+      summary: Public demo flag and faucet presets
+      responses: {'200': {description: Presets are empty outside demo mode}}
+  /auth/register:
+    post:
+      security: []
+      summary: Register with zero balances and receive a token
+      requestBody: {$ref: '#/components/requestBodies/Credentials'}
+      responses: {'201': {$ref: '#/components/responses/Token'}, '400': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /auth/login:
+    post:
+      security: []
+      summary: Sign in and receive a token
+      requestBody: {$ref: '#/components/requestBodies/Credentials'}
+      responses: {'200': {$ref: '#/components/responses/Token'}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}}
+  /auth/me:
+    get:
+      summary: Current user
+      responses: {'200': {description: User ID and email}, '401': {$ref: '#/components/responses/Error'}}
+  /accounts:
+    get:
+      summary: Caller's balances
+      responses: {'200': {description: "Array of account IDs, currencies, available and reserved decimal strings"}, '401': {$ref: '#/components/responses/Error'}}
+  /accounts/{id}/ledger:
+    get:
+      summary: Immutable ledger entries for a caller-owned account
+      parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Before'}]
+      responses: {'200': {$ref: '#/components/responses/PagedArray'}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}
+  /activity:
+    get:
+      summary: Caller's durable activity timeline
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Before'}]
+      responses: {'200': {$ref: '#/components/responses/PagedArray'}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}}
+  /activity/{id}:
+    get:
+      summary: Caller-owned activity, fill, and ledger details
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {description: Activity and caller-owned ledger details}, '401': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}
+  /demo/faucet:
+    post:
+      summary: Issue a configured preset of simulated points
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currency, amount]
+              properties: {currency: {type: string}, amount: {$ref: '#/components/schemas/Amount'}}
+      responses: {'201': {description: Credit and ledger transaction}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /demo/benchmarks:
+    get:
+      summary: List the caller's demo workloads
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Before'}]
+      responses: {'200': {$ref: '#/components/responses/PagedArray'}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}
+    post:
+      summary: Queue an isolated synthetic comparison or funded demo load run
+      description: Synthetic workloads never modify live accounts. Funded runs create simulated users and use the ordinary faucet and reservation flows. Returns 404 outside demo mode.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [mode]
+                  properties: {mode: {const: synthetic}, seed: {type: integer, minimum: 0, maximum: 4294967295, default: 42}, currencies: {type: integer, minimum: 2, maximum: 20, default: 4}, orders: {type: integer, minimum: 1, maximum: 1000, default: 30}, max_points: {type: integer, minimum: 1, maximum: 10000, default: 100}}
+                - type: object
+                  required: [mode]
+                  properties: {mode: {const: funded}, orders: {type: integer, minimum: 1, maximum: 200, default: 9}, orders_per_second: {type: number, minimum: 0.1, maximum: 20, default: 1}, amount: {type: string, description: A configured faucet preset}}
+      responses: {'202': {description: Queued run ID and configuration}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+  /demo/benchmarks/{id}:
+    get:
+      summary: Observe a caller-owned demo run and its results
+      description: Synthetic results include exact rational flow and volume, measured runtime and memory, and allocation correctness. Funded results include run-scoped generated orders and aggregate queue metrics.
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {description: "Run status, configuration, progress and results"}, '401': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}
+  /demo/benchmarks/{id}/cancel:
+    post:
+      summary: Cancel a caller-owned demo run
+      description: Pending runs cancel immediately; running tasks transition through CANCEL_REQUESTED and stop cooperatively. Already generated funded orders remain valid.
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {description: Current run state}, '401': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}
+  /currencies:
+    get:
+      summary: Predefined simulated currencies
+      responses: {'200': {description: Array of currency codes and names}, '401': {$ref: '#/components/responses/Error'}}
+  /rates:
+    get:
+      summary: Current sealed reference values and derived pair rates
+      responses: {'200': {description: Version and exact rational values and rates}, '401': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+  /demo/reference-values:
+    post:
+      summary: Create and seal a complete simulated rate snapshot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [values]
+              properties:
+                values: {type: object, additionalProperties: {$ref: '#/components/schemas/Amount'}, description: Exactly one positive value for every currency code}
+      responses: {'201': {description: New reference_version}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}
+  /exchanges/quote:
+    post:
+      summary: Quote a simulated exchange at one reference version
+      requestBody: {$ref: '#/components/requestBodies/Trade'}
+      responses: {'200': {description: "Exact rate, version, and destination amount rounded down to eight decimal places"}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+  /exchanges:
+    post:
+      summary: Confirm one simulated exchange atomically
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/Trade'}
+                - {type: object, required: [reference_version], properties: {reference_version: {type: integer, minimum: 1}}}
+      responses: {'201': {description: Exchange committed}, '200': {description: Idempotent replay}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+  /orders/estimate:
+    post:
+      summary: Estimate an order without locking its rate
+      requestBody: {$ref: '#/components/requestBodies/Trade'}
+      responses: {'200': {description: Estimated destination amount and reference version}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+  /orders:
+    post:
+      summary: Reserve source points and place an order
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {$ref: '#/components/requestBodies/Trade'}
+      responses: {'201': {description: Open order created}, '200': {description: "Idempotent replay, returning current state"}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+    get:
+      summary: Caller's orders and fills
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Before'}]
+      responses: {'200': {$ref: '#/components/responses/PagedArray'}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}}
+  /orders/{id}/cancel:
+    post:
+      summary: Cancel an open order and release its unfilled reservation
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {description: Canceled or expired order; repeated cancellation returns existing state}, '401': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /market/graph:
+    get:
+      summary: Aggregate current graph and latest or active selection
+      responses: {'200': {description: "Directed raw and representable capacities, rates, totals, source flow, decomposed and settled cycles"}, '401': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+  /batches:
+    get:
+      summary: Aggregate queue depth and recent batch status
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Before'}]
+      responses: {'200': {description: "Queue depth, batch durations and next_cursor"}, '400': {$ref: '#/components/responses/Error'}, '401': {$ref: '#/components/responses/Error'}}
+  /batches/{id}:
+    get:
+      summary: Aggregate batch selection traces and cycles
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {description: "Snapshot version, selected source flow, decomposition and cycles"}, '401': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}
+  /cycles/{id}:
+    get:
+      summary: Aggregate cycle path and caller-owned fills
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {description: Cycle flow and caller's own fills only}, '401': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, description: Expiring signed access token}
+  parameters:
+    Id: {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    Limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}, description: Maximum number of results}
+    Before: {name: before, in: query, schema: {type: integer, minimum: 1}, description: Exclusive ID cursor from the preceding page}
+    IdempotencyKey: {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}, description: Printable ASCII; unique per user and operation type}
+  schemas:
+    Amount: {type: string, pattern: '^[0-9]{1,20}(\.[0-9]{1,8})?$', description: "Positive decimal string, no floats or exponent notation"}
+    Trade:
+      type: object
+      required: [source_currency, destination_currency, source_amount]
+      properties:
+        source_currency: {type: string, minLength: 1}
+        destination_currency: {type: string, minLength: 1, description: Must differ from source}
+        source_amount: {$ref: '#/components/schemas/Amount'}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, request_id]
+          properties: {message: {type: string}, request_id: {type: string, format: uuid}}
+  requestBodies:
+    Credentials:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [email, password]
+            properties: {email: {type: string, maxLength: 254}, password: {type: string, minLength: 8, maxLength: 256}}
+    Trade:
+      required: true
+      content: {application/json: {schema: {$ref: '#/components/schemas/Trade'}}}
+  responses:
+    Error:
+      description: JSON error; request ID is also returned in X-Request-ID
+      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+    Token:
+      description: Expiring token and user ID/email
+      content: {application/json: {schema: {type: object, required: [token, user, expires_in], properties: {token: {type: string}, user: {type: object}, expires_in: {type: integer}}}}}
+    PagedArray:
+      description: Array of results; X-Next-Cursor appears when another page exists
+      headers: {X-Next-Cursor: {schema: {type: string}}}
+      content: {application/json: {schema: {type: array, items: {type: object}}}}

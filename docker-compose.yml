@@ -4,11 +4,55 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: password
-      POSTGRES_DB: loyalty_platform
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-
+      POSTGRES_DB: rewardtrade
+    ports: ["5432:5432"]
+    volumes: ["postgres_data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d rewardtrade"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  api:
+    build: &backend_build
+      context: .
+      dockerfile: backend/Dockerfile
+    environment: &backend_env
+      DATABASE_URL: postgresql+psycopg://postgres:password@postgres:5432/rewardtrade
+      REDIS_URL: redis://redis:6379/0
+      DEMO_MODE: "true"
+      FAUCET_PRESETS: ${FAUCET_PRESETS:-100,500,1000}
+      ORDER_TTL_SECONDS: ${ORDER_TTL_SECONDS:-86400}
+      ORDER_EXPIRY_INTERVAL_SECONDS: ${ORDER_EXPIRY_INTERVAL_SECONDS:-5}
+      MATCHING_INTERVAL_SECONDS: ${MATCHING_INTERVAL_SECONDS:-1}
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    ports: ["5000:5000"]
+  worker:
+    build: *backend_build
+    command: celery -A app.tasks.celery worker --loglevel=info --concurrency=${CELERY_CONCURRENCY:-2}
+    environment: *backend_env
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  scheduler:
+    build: *backend_build
+    command: celery -A app.tasks.celery beat --loglevel=info --schedule=/tmp/celerybeat-schedule
+    environment: *backend_env
+    depends_on:
+      redis: {condition: service_healthy}
+  frontend:
+    build: ./frontend
+    environment:
+      API_ORIGIN: http://api:5000
+    ports: ["5173:5173"]
+    depends_on: [api]
 volumes:
   postgres_data:

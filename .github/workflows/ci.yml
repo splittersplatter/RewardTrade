@@ -1,0 +1,62 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: rewardtrade
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rewardtrade"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: pip install -r backend/requirements.txt
+      - run: PYTHONPATH=.:backend TEST_DATABASE_ADMIN_URL=postgresql+psycopg://postgres:password@localhost:5432/postgres pytest backend/tests tests
+      - run: ruff check backend algorithm tests
+      - run: ruff format --check backend algorithm tests
+      - run: mypy --ignore-missing-imports backend/app algorithm
+      - run: openapi-spec-validator backend/openapi.yaml
+      - run: alembic upgrade head && alembic check && python -m app.seed && python -m app.seed
+        working-directory: backend
+      - run: npm ci --prefix frontend && npm run build --prefix frontend
+  compose-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start stack
+        run: docker compose up --build -d --wait
+      - name: Migrate and seed twice
+        run: |
+          docker compose exec -T api alembic upgrade head
+          docker compose exec -T api alembic check
+          docker compose exec -T api python -m app.seed
+          docker compose exec -T api python -m app.seed
+      - name: Check API, frontend proxy, and worker
+        run: |
+          curl --fail --retry 10 --retry-delay 2 --retry-connrefused http://localhost:5000/ready
+          curl --fail http://localhost:5173/
+          curl --fail http://localhost:5173/api/health
+          for attempt in $(seq 1 10); do
+            docker compose exec -T worker celery -A app.tasks.celery inspect ping --timeout 3 && break
+            if [ "$attempt" = 10 ]; then exit 1; fi
+            sleep 2
+          done
+          docker compose ps --status running | grep scheduler
+          docker compose exec -T api python tests/compose_smoke.py
+          python backend/tests/compose_workloads_smoke.py
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v
